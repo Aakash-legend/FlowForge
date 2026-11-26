@@ -6,6 +6,7 @@ import { notifyApprover } from './approvals.ts';
 import { editablePipelines } from '../lib/access.ts';
 import type { Graph, RunEventPayload } from '../engine/types.ts';
 import { createRun } from './create.ts';
+import { features, taintPolicyFor } from '../lib/config.ts';
 
 const json = (v: unknown) => (v === undefined ? undefined : (JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue));
 
@@ -18,6 +19,7 @@ async function recordEvent(runId: string, e: RunEventPayload) {
     ...(e.tokens && { tokens: e.tokens }),
     ...(e.startedAt && { startedAt: e.startedAt }),
     ...(e.endedAt && { endedAt: e.endedAt }),
+    ...(e.meta && { meta: json(e.meta) }),
   };
   await prisma.runEvent.upsert({
     where: { runId_nodeId: { runId, nodeId: e.nodeId } },
@@ -31,8 +33,9 @@ async function recordEvent(runId: string, e: RunEventPayload) {
  * Starts the failed pipeline's error workflow, with the failure as its input.
  * Runs that were themselves started by an error workflow don't chain further.
  */
-export async function triggerErrorPipeline(run: { id: string; userId: string; pipelineId: string | null; input: unknown }, error: string, failedNodeId?: string) {
-  if (!run.pipelineId || (run.input as any)?.failedRun) return null;
+export async function triggerErrorPipeline(run: { id: string; userId: string; pipelineId: string | null; input: unknown; dryRun?: boolean }, error: string, failedNodeId?: string) {
+  // A dry run must not start a real one.
+  if (!run.pipelineId || (run.input as any)?.failedRun || run.dryRun) return null;
   const failed = await prisma.pipeline.findUnique({ where: { id: run.pipelineId } });
   if (!failed?.errorPipelineId) return null;
   // Deleted since it was chosen, or no longer visible to whoever ran the failed pipeline.
@@ -59,15 +62,21 @@ export async function executeRun(runId: string, signal?: AbortSignal) {
   let tokensUsed = 0;
   let failedNodeId: string | undefined;
   try {
-    const pipeline = run.pipelineId ? await prisma.pipeline.findUnique({ where: { id: run.pipelineId }, select: { maxTokensPerRun: true } }) : null;
+    const pipeline = run.pipelineId ? await prisma.pipeline.findUnique({ where: { id: run.pipelineId }, select: { maxTokensPerRun: true, taintPolicy: true } }) : null;
+    const policy = taintPolicyFor(pipeline?.taintPolicy);
+    // Webhook, form and API calls carry text from outside the workspace; cron and manual input don't.
+    const trigger = policy && run.deploymentId ? (await prisma.deployment.findUnique({ where: { id: run.deploymentId }, select: { type: true } }))?.type : null;
     const res = await runPipeline(graph, run.input, {
       userId: run.userId,
       resume,
+      ...(policy && { taint: { policy, inputTainted: !!trigger && trigger !== 'cron' } }),
+      ...(run.dryRun && { dryRun: true }),
+      ...(features().replay && { recordInputs: true }),
       maxTokens: pipeline?.maxTokensPerRun,
       signal,
       onEvent: (e) => recordEvent(runId, e),
     });
-    const { __approvals: _, ...rest } = res.context; // internal resume state
+    const { __approvals: _, __taint: _t, ...rest } = res.context; // internal resume state
     // The context holds each result under both the block's id and its name (for placeholders); show it once, by name.
     for (const n of graph.nodes) if (n.name && n.name !== n.id) delete rest[n.id];
     output = rest;
@@ -79,7 +88,7 @@ export async function executeRun(runId: string, signal?: AbortSignal) {
       const paused = await prisma.run.update({ where: { id: runId }, data: { status: 'WAITING', checkpoint, tokensUsed: run.tokensUsed + tokensUsed } });
       await redis.publish(runChannel(runId), JSON.stringify({ type: 'done', status: 'WAITING', waiting: { nodeId: err.nodeId, request: err.request } }));
       const node = graph.nodes.find((n) => n.id === err.nodeId);
-      if (node) await notifyApprover(run, node, err.request);
+      if (node && !run.dryRun) await notifyApprover(run, node, err.request);
       return paused;
     }
     if (err instanceof NodeExecutionError) failedNodeId = err.nodeId;

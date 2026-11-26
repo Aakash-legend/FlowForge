@@ -46,3 +46,11 @@ export class ApprovalPending extends Error {
     this.name = 'ApprovalPending';
   }
 }
+
+/** Taint tracking stopped untrusted data from reaching a side effect. Not retried. */
+export class TaintBlockedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TaintBlockedError';
+  }
+}

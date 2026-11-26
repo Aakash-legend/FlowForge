@@ -1,3 +1,4 @@
+import { features } from '../lib/config.ts';
 import express from 'express';
 import cors from 'cors';
 import { authRouter, requireAuth } from './auth.ts';
@@ -41,6 +42,7 @@ export function createApp() {
   app.use('/api/auth', authRouter);
   app.use('/api/integrations', integrationsRouter);
   app.get('/api/runs/:id/stream', requireAuth({ allowQueryToken: true }), streamRun);
+  app.get('/api/features', requireAuth(), (_req, res) => void res.json(features()));
   app.use('/api/pipelines', requireAuth(), pipelinesRouter);
   app.use('/api/runs', requireAuth(), runsRouter);
   app.use('/api/usage', requireAuth(), usageRouter);

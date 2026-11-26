@@ -1,3 +1,5 @@
+import { createReplay } from '../runs/replay.ts';
+import { features } from '../lib/config.ts';
 import { Router, type Request, type Response } from 'express';
 import { prisma, redis, newRedis, runChannel, CANCEL_CHANNEL } from '../db.ts';
 import { HttpError, parseGraph } from './http.ts';
@@ -22,11 +24,20 @@ async function ownRun(id: string, userId: string, need: 'view' | 'edit' = 'view'
   return run;
 }
 
+/** Optional `dryRun: true` in a run request; only accepted when FEATURE_DRY_RUN is on. */
+function dryRunFlag(body: any) {
+  if (body?.dryRun === undefined || body.dryRun === false) return false;
+  if (body.dryRun !== true) throw new HttpError(400, 'dryRun must be true or false');
+  if (!features().dryRun) throw new HttpError(400, 'Dry runs are turned off on this server (set FEATURE_DRY_RUN=true)');
+  return true;
+}
+
 // Run the canvas as-is (graph in body), optionally linked to a saved pipeline.
 runsRouter.post('/', async (req, res) => {
   const p = req.body?.pipelineId ? await ownPipeline(req.body.pipelineId, req.userId) : null;
-  const run = await createRun({ userId: req.userId, graph: parseGraph(req.body?.graph), input: req.body?.input, pipelineId: p?.id ?? null });
-  await audit(req.userId, 'run.start', { teamId: p?.teamId, targetType: 'run', targetId: run.id, detail: { pipeline: p?.name ?? 'unsaved canvas' } });
+  const dryRun = dryRunFlag(req.body);
+  const run = await createRun({ userId: req.userId, graph: parseGraph(req.body?.graph), input: req.body?.input, pipelineId: p?.id ?? null, dryRun });
+  await audit(req.userId, 'run.start', { teamId: p?.teamId, targetType: 'run', targetId: run.id, detail: { pipeline: p?.name ?? 'unsaved canvas', ...(dryRun && { dryRun }) } });
   res.status(202).json({ runId: run.id });
 });
 
@@ -34,8 +45,9 @@ runsRouter.post('/', async (req, res) => {
 // /pipeline/:pipelineId is kept as an alias for existing callers.
 runsRouter.post(['/:pipelineId', '/pipeline/:pipelineId'], async (req, res) => {
   const p = await ownPipeline(String(req.params.pipelineId), req.userId);
-  const run = await createRun({ userId: req.userId, graph: parseGraph(p.graph), input: req.body?.input, pipelineId: p.id });
-  await audit(req.userId, 'run.start', { teamId: p.teamId, targetType: 'run', targetId: run.id, detail: { pipeline: p.name } });
+  const dryRun = dryRunFlag(req.body);
+  const run = await createRun({ userId: req.userId, graph: parseGraph(p.graph), input: req.body?.input, pipelineId: p.id, dryRun });
+  await audit(req.userId, 'run.start', { teamId: p.teamId, targetType: 'run', targetId: run.id, detail: { pipeline: p.name, ...(dryRun && { dryRun }) } });
   res.status(202).json({ runId: run.id });
 });
 
@@ -46,7 +58,7 @@ runsRouter.get('/', async (req, res) => {
     where: pipelineId ? { pipelineId } : { userId: req.userId },
     orderBy: { startedAt: 'desc' },
     take: 50,
-    select: { id: true, pipelineId: true, deploymentId: true, status: true, error: true, tokensUsed: true, startedAt: true, finishedAt: true, pipeline: { select: { name: true } } },
+    select: { id: true, pipelineId: true, deploymentId: true, status: true, error: true, tokensUsed: true, startedAt: true, finishedAt: true, dryRun: true, replayOfId: true, replayFromNodeId: true, pipeline: { select: { name: true } } },
   });
   res.json({ runs });
 });
@@ -62,6 +74,18 @@ runsRouter.post('/:id/approval', async (req, res) => {
   const teamId = run.pipelineId ? (await prisma.pipeline.findUnique({ where: { id: run.pipelineId }, select: { teamId: true } }))?.teamId : null;
   await audit(req.userId, req.body.approved ? 'approval.approve' : 'approval.reject', { teamId, targetType: 'run', targetId: run.id });
   res.json(result);
+});
+
+// Replay a finished run from one block (FEATURE_REPLAY). Simulated side effects unless `real: true`.
+runsRouter.post('/:id/replay', async (req, res) => {
+  if (!features().replay) throw new HttpError(400, 'Replay is turned off on this server (set FEATURE_REPLAY=true)');
+  const run = await ownRun(req.params.id, req.userId, 'edit');
+  if (typeof req.body?.fromNodeId !== 'string') throw new HttpError(400, 'fromNodeId is required');
+  if (req.body.real !== undefined && typeof req.body.real !== 'boolean') throw new HttpError(400, 'real must be true or false');
+  const { replay, startNodeId, rerun } = await createReplay(run.id, req.userId, { fromNodeId: req.body.fromNodeId, override: req.body.override, real: req.body.real === true });
+  const teamId = run.pipelineId ? (await prisma.pipeline.findUnique({ where: { id: run.pipelineId }, select: { teamId: true } }))?.teamId : null;
+  await audit(req.userId, 'run.replay', { teamId, targetType: 'run', targetId: replay.id, detail: { of: run.id, fromNodeId: req.body.fromNodeId, real: req.body.real === true, overridden: !!req.body.override?.config } });
+  res.status(202).json({ runId: replay.id, startNodeId, rerun, dryRun: replay.dryRun });
 });
 
 runsRouter.post('/:id/cancel', async (req, res) => {
@@ -101,7 +125,7 @@ export async function streamRun(req: Request, res: Response) {
     await sub.subscribe(runChannel(run.id));
 
     const fresh = await ownRun(run.id, req.userId);
-    for (const e of fresh.events) send({ type: 'node', nodeId: e.nodeId, status: e.status, output: e.output, error: e.error, tokens: e.tokens });
+    for (const e of fresh.events) send({ type: 'node', nodeId: e.nodeId, status: e.status, output: e.output, error: e.error, tokens: e.tokens, ...(e.meta != null && { meta: e.meta }) });
     if (!['PENDING', 'RUNNING', 'WAITING'].includes(fresh.status)) {
       send({ type: 'done', status: fresh.status, error: fresh.error, output: fresh.output });
       finish();
@@ -123,7 +147,7 @@ usageRouter.get('/', async (req, res) => {
   const since = new Date(Date.now() - 13 * 86_400_000);
   since.setHours(0, 0, 0, 0);
   const rows = await prisma.$queryRaw<{ day: Date; tokens: bigint; runs: bigint }[]>`
-    SELECT date_trunc('day', "startedAt") AS day, SUM("tokensUsed") AS tokens, COUNT(*) AS runs
+    SELECT date_trunc('day', "startedAt") AS day, SUM("tokensUsed") AS tokens, COUNT(*) FILTER (WHERE NOT "dryRun") AS runs
     FROM "Run" WHERE "userId" = ${req.userId} AND "startedAt" >= ${since}
     GROUP BY 1 ORDER BY 1`;
   res.json({
@@ -149,13 +173,13 @@ usageRouter.get('/pipelines', async (req, res) => {
           COUNT(*) FILTER (WHERE status = 'ERROR') AS failed,
           COALESCE(SUM("tokensUsed"), 0) AS tokens,
           AVG(EXTRACT(EPOCH FROM ("finishedAt" - "startedAt")) * 1000) FILTER (WHERE "finishedAt" IS NOT NULL) AS "avgMs"
-        FROM "Run" WHERE "pipelineId" IN (${Prisma.join(ids)}) AND "startedAt" >= ${since}
+        FROM "Run" WHERE "pipelineId" IN (${Prisma.join(ids)}) AND "startedAt" >= ${since} AND NOT "dryRun"
         GROUP BY 1`
     : [];
   const price = costPerMillion();
   const byId = new Map(visible.map((p) => [p.id, p]));
   const failures = await prisma.run.findMany({
-    where: { pipelineId: { in: ids }, status: 'ERROR', startedAt: { gte: since } },
+    where: { pipelineId: { in: ids }, status: 'ERROR', startedAt: { gte: since }, dryRun: false },
     orderBy: { startedAt: 'desc' },
     take: 10,
     select: { id: true, pipelineId: true, error: true, startedAt: true, deploymentId: true },

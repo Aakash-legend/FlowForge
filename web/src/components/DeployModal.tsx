@@ -248,6 +248,47 @@ function OnFailure({ pipelineId }: { pipelineId: string }) {
   );
 }
 
+/** What happens when untrusted data (webhook, form, HTTP, documents) reaches a block that sends or writes. */
+function SafetyTab({ pipelineId }: { pipelineId: string }) {
+  const [policy, setPolicy] = useState<string | null>(null);
+  const [serverOn, setServerOn] = useState(false);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    api<{ pipeline: { taintPolicy: string | null } }>(`/api/pipelines/${pipelineId}`).then((r) => setPolicy(r.pipeline.taintPolicy ?? '')).catch(() => setPolicy(''));
+    api<{ taint: boolean }>('/api/features').then((f) => setServerOn(f.taint)).catch(() => {});
+  }, [pipelineId]);
+  if (policy === null) return null;
+  const save = async (taintPolicy: string) => {
+    setSaving(true);
+    try {
+      await api(`/api/pipelines/${pipelineId}`, { method: 'PUT', json: { taintPolicy: taintPolicy || null } });
+      setPolicy(taintPolicy);
+      toast.success('Taint policy saved');
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <div className="space-y-3">
+      <p className="text-[13px] text-muted">
+        Text from webhooks, forms, API calls, HTTP responses, Sheets and your documents is untrusted: it could hold instructions meant to trick an LLM block.
+        Taint tracking follows that text through the pipeline and checks it before a block sends email, posts a message or writes anywhere.
+      </p>
+      <div className="w-72">
+        <Label htmlFor="taint-policy">When untrusted data reaches a side effect</Label>
+        <Select id="taint-policy" value={policy} disabled={saving} onChange={(e) => save(e.target.value)}>
+          <option value="">{serverOn ? 'Server default (ask for approval)' : 'Off (server default)'}</option>
+          <option value="approve">Ask for approval first</option>
+          <option value="block">Block it</option>
+          <option value="allow">Allow it (track only)</option>
+        </Select>
+      </div>
+    </div>
+  );
+}
+
 export function DeployModal({ open, onOpenChange, pipelineId }: { open: boolean; onOpenChange: (o: boolean) => void; pipelineId: string }) {
   const [deployments, setDeployments] = useState<Deployment[]>([]);
   const [cron, setCron] = useState('0 9 * * 1-5');
@@ -289,6 +330,7 @@ export function DeployModal({ open, onOpenChange, pipelineId }: { open: boolean;
           <Tabs.Trigger value="form" className={tab}>Form</Tabs.Trigger>
           <Tabs.Trigger value="failure" className={tab}>On failure</Tabs.Trigger>
           <Tabs.Trigger value="cost" className={tab}>Cost</Tabs.Trigger>
+          <Tabs.Trigger value="safety" className={tab}>Safety</Tabs.Trigger>
         </Tabs.List>
 
         <Tabs.Content value="schedule" className="space-y-4 focus:outline-none">
@@ -373,6 +415,10 @@ export function DeployModal({ open, onOpenChange, pipelineId }: { open: boolean;
 
         <Tabs.Content value="cost" className="focus:outline-none">
           <CostTab pipelineId={pipelineId} />
+        </Tabs.Content>
+
+        <Tabs.Content value="safety" className="focus:outline-none">
+          <SafetyTab pipelineId={pipelineId} />
         </Tabs.Content>
       </Tabs.Root>
     </Modal>

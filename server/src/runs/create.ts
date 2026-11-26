@@ -36,6 +36,10 @@ export async function createRun(opts: {
   pipelineId?: string | null;
   deploymentId?: string | null;
   enqueue?: boolean;
+  /** Side effects are simulated (see FEATURE_DRY_RUN). */
+  dryRun?: boolean;
+  /** Replays: the run replayed, the block it re-runs from, and the context to resume with. */
+  replay?: { ofId: string; fromNodeId: string; checkpoint: object };
 }) {
   const used = await tokensUsedToday(opts.userId);
   if (used >= dailyBudget()) {
@@ -55,6 +59,8 @@ export async function createRun(opts: {
       input: (opts.input ?? null) as object,
       pipelineId: opts.pipelineId ?? null,
       deploymentId: opts.deploymentId ?? null,
+      ...(opts.dryRun && { dryRun: true }),
+      ...(opts.replay && { replayOfId: opts.replay.ofId, replayFromNodeId: opts.replay.fromNodeId, checkpoint: opts.replay.checkpoint }),
     },
   });
   if (opts.enqueue !== false) await enqueueRun(run.id);

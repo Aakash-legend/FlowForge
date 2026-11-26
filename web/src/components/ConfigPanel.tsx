@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Trash2, PlugZap, CheckCircle2, AlertTriangle, Sparkles } from 'lucide-react';
+import { Trash2, PlugZap, CheckCircle2, AlertTriangle, Sparkles, History } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, errorMessage } from '../lib/api';
 import { useReactFlow } from '@xyflow/react';
@@ -8,6 +8,28 @@ import { usePipeline } from '../store/pipelineStore';
 import { META, type Field } from '../lib/nodeTypes';
 import { useIntegrations } from '../hooks/useIntegrations';
 import { Button, Input, Label, Select, Textarea } from './ui';
+import { ReplayModal } from './ReplayModal';
+import { useFeatures } from '../hooks/useFeatures';
+
+/** Blocks the untrusted data passed through on its way here, leaving out the sources themselves. */
+const through = (t: { from: string[]; via: string[] }) => t.via.filter((v) => !t.from.includes(v)).join(', ');
+
+/** "Replay from here" on a block of a finished run (FEATURE_REPLAY). */
+function ReplayFromHere({ nodeId }: { nodeId: string }) {
+  const replayOn = useFeatures((f) => f.replay);
+  const run = usePipeline((s) => s.run);
+  const status = usePipeline((s) => s.nodes.find((n) => n.id === nodeId)?.data.status);
+  const [open, setOpen] = useState(false);
+  if (!replayOn || !run.runId || !['SUCCESS', 'ERROR', 'CANCELLED'].includes(run.status) || !status || status === 'idle' || status === 'pending') return null;
+  return (
+    <>
+      <Button size="sm" onClick={() => setOpen(true)} title="Re-run this run from this block, reusing earlier results">
+        <History size={13} /> Replay from here
+      </Button>
+      <ReplayModal open={open} onOpenChange={setOpen} runId={run.runId} nodeId={nodeId} />
+    </>
+  );
+}
 
 const PROVIDER_LABEL: Record<string, string> = { gmail: 'Gmail', slack: 'Slack', sheets: 'Google Sheets' };
 
@@ -240,6 +262,19 @@ export function ConfigPanel() {
             </label>
           </div>
         </details>
+      )}
+
+      <ReplayFromHere nodeId={node.id} />
+
+      {node.data.meta?.taint && (
+        <div className="rounded-md border border-st-waiting/50 p-2.5 text-[12px]" data-testid="taint-path">
+          <p className="font-medium">Untrusted data</p>
+          <p className="mt-1 text-muted">
+            From {node.data.meta.taint.from.join(', ')}
+            {through(node.data.meta.taint) && <> through {through(node.data.meta.taint)}</>}.
+          </p>
+          {node.data.meta.taint.held && <p className="mt-1 font-medium text-st-error">{node.data.meta.taint.held}</p>}
+        </div>
       )}
 
       {(node.data.output !== undefined || node.data.error) && (

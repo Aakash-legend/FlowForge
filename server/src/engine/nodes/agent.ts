@@ -2,7 +2,8 @@ import type { Graph, NodeContext, NodeHandler } from '../types.ts';
 import { complete, type Completion, type CompletionRequest } from '../../llm/provider.ts';
 import { prisma } from '../../db.ts';
 import { editablePipelines } from '../../lib/access.ts';
-import { http } from './http.ts';
+import { http, httpMethod, isWrite } from './http.ts';
+import { redactConfig } from '../../lib/templates.ts';
 import { kbQuery } from './kb.ts';
 
 type CompleteFn = (req: CompletionRequest) => Promise<Completion>;
@@ -30,7 +31,23 @@ function parseJson(text: string): any {
 async function buildTools(selected: string[], ctx: NodeContext): Promise<Tool[]> {
   const tools: Tool[] = [];
   if (selected.includes('http')) {
-    tools.push({ name: 'http_request', description: 'args {method, url, headers?, body?}: calls a public URL, returns the response', run: (a) => http.run(a ?? {}, ctx) });
+    tools.push({
+      name: 'http_request',
+      description: 'args {method, url, headers?, body?}: calls a public URL, returns the response',
+      async run(a) {
+        const args = a ?? {};
+        const method = httpMethod(args);
+        if (isWrite(method)) {
+          // The agent reads outside text (it is a taint source), so its writes are side effects like any other.
+          if (ctx.dryRun) {
+            ctx.recordWouldSend?.({ service: 'HTTP (agent tool)', target: `${method} ${args.url}`, payload: redactConfig(args) });
+            return { dryRun: true, note: 'Dry run: the request was not sent' };
+          }
+          if (ctx.taint && ctx.taint.policy !== 'allow' && ctx.taint.tainted) throw new Error(`Blocked by the pipeline's taint policy: an agent reading untrusted data can't send ${method} requests`);
+        }
+        return http.run(args, ctx);
+      },
+    });
   }
   if (selected.includes('kb')) {
     tools.push({ name: 'search_knowledge', description: "args {query}: searches the user's uploaded documents", run: (a) => kbQuery.run({ query: a?.query, topK: 5 }, ctx) });
@@ -47,7 +64,15 @@ async function buildTools(selected: string[], ctx: NodeContext): Promise<Tool[]>
         description: `args {input}: runs the "${p.name}" pipeline${p.description ? ` (${p.description})` : ''}, returns its final outputs`,
         async run(a) {
           const graph = p.graph as unknown as Graph;
-          const res = await runPipeline(graph, a?.input ?? null, { userId: ctx.userId, signal: ctx.signal, depth: ctx.depth + 1 });
+          const res = await runPipeline(graph, a?.input ?? null, {
+            userId: ctx.userId,
+            signal: ctx.signal,
+            depth: ctx.depth + 1,
+            dryRun: ctx.dryRun,
+            recordWouldSend: ctx.recordWouldSend,
+            // A nested run can't pause the outer one for approval, so "approve" blocks there; the agent's input is untrusted when it is.
+            ...(ctx.taint && { taint: { policy: ctx.taint.policy === 'approve' ? 'block' : ctx.taint.policy, inputTainted: ctx.taint.tainted } }),
+          });
           ctx.addTokens(res.tokensUsed);
           const sinks = graph.nodes.filter((n) => !graph.edges.some((e) => e.source === n.id));
           return Object.fromEntries(sinks.map((n) => [n.name || n.id, res.context[n.id]?.output ?? null]));

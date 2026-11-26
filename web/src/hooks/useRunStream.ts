@@ -17,7 +17,7 @@ export function useRunStream(onDone?: (status: string, error?: string) => void) 
     es.onmessage = (msg) => {
       const e = JSON.parse(msg.data);
       if (e.type === 'node') {
-        setNodeStatus(e.nodeId, { status: e.status, output: e.output, error: e.error ?? undefined, tokens: e.tokens || undefined });
+        setNodeStatus(e.nodeId, { status: e.status, output: e.output, error: e.error ?? undefined, tokens: e.tokens || undefined, meta: e.meta ?? undefined });
       } else if (e.type === 'resumed') {
         resumeRun();
       } else if (e.type === 'done') {

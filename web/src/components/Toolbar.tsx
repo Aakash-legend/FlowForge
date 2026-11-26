@@ -1,21 +1,24 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
-import { Play, Save, Rocket, LayoutTemplate, Plus, Square, Sparkles, Eye } from 'lucide-react';
+import { Play, Save, Rocket, LayoutTemplate, Plus, Square, Sparkles, Eye, FlaskConical } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
 import { usePipeline } from '../store/pipelineStore';
-import { parseRunInput, useRunInput } from './RunPanel';
+import { launchRun } from './RunPanel';
+import { useFeatures } from '../hooks/useFeatures';
 import { Button } from './ui';
 import { SaveTemplateModal } from './SaveTemplateModal';
 import { DeployModal } from './DeployModal';
 import { AiBuildModal } from './AiBuildModal';
 
 export function Toolbar({ onRunStarted }: { onRunStarted: () => void }) {
-  const { name, setName, dirty, pipelineId, run, getPipelineJSON, markSaved, startRun, nodes, role, teamId, setTeam } = usePipeline();
+  const { name, setName, dirty, pipelineId, run, getPipelineJSON, markSaved, nodes, role, teamId, setTeam } = usePipeline();
+  const dryRunOn = useFeatures((f) => f.dryRun);
+  useEffect(() => useFeatures.getState().load(), []);
   const viewer = role === 'viewer';
   const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
-  const [starting, setStarting] = useState(false);
+  const [starting, setStarting] = useState<'real' | 'dry' | null>(null);
   const [modal, setModal] = useState<'template' | 'deploy' | 'ai' | null>(null);
 
   const save = async () => {
@@ -36,20 +39,16 @@ export function Toolbar({ onRunStarted }: { onRunStarted: () => void }) {
     }
   };
 
-  const runNow = async () => {
+  const runNow = async (dryRun = false) => {
     if (!nodes.length) return toast.error('Add a block before running');
-    setStarting(true);
+    setStarting(dryRun ? 'dry' : 'real');
     try {
-      const { runId } = await api('/api/runs', {
-        method: 'POST',
-        json: { graph: getPipelineJSON(), input: parseRunInput(useRunInput.getState().input), pipelineId },
-      });
-      startRun(runId);
+      await launchRun(dryRun);
       onRunStarted();
     } catch (e) {
       toast.error(errorMessage(e));
     } finally {
-      setStarting(false);
+      setStarting(null);
     }
   };
 
@@ -135,9 +134,16 @@ export function Toolbar({ onRunStarted }: { onRunStarted: () => void }) {
           <Square size={12} /> Cancel run
         </Button>
       ) : (
-        <Button variant="primary" onClick={runNow} loading={starting}>
-          <Play size={14} /> Run
-        </Button>
+        <>
+          {dryRunOn && (
+            <Button onClick={() => runNow(true)} loading={starting === 'dry'} disabled={!!starting} title="Run with every send and write simulated, and preview what would happen">
+              <FlaskConical size={14} /> Dry run
+            </Button>
+          )}
+          <Button variant="primary" onClick={() => runNow()} loading={starting === 'real'} disabled={!!starting}>
+            <Play size={14} /> Run
+          </Button>
+        </>
       )}
       </>}
 

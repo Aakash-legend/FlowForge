@@ -56,6 +56,10 @@ function send(url: URL, method: string, headers: Record<string, string>, body: s
   });
 }
 
+export const httpMethod = (c: Record<string, any>) => String(c.method || 'GET').toUpperCase();
+/** Anything but a read counts as a write (taint sinks, dry run). */
+export const isWrite = (method: string) => !['GET', 'HEAD', 'OPTIONS'].includes(method);
+
 export const http: NodeHandler = {
   async run(config, ctx) {
     const url = await assertPublicUrl(String(config.url ?? ''));

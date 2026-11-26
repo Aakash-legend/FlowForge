@@ -91,6 +91,8 @@ model Pipeline {
   errorPipelineId String?
   /// Stop a run once its LLM blocks have used this many tokens (guards against runaway loops).
   maxTokensPerRun Int?
+  /// Taint tracking for this pipeline: allow | approve | block. Null follows FEATURE_TAINT (approve when on, off otherwise).
+  taintPolicy String?
   runs        Run[]
   deployments Deployment[]
   createdAt   DateTime     @default(now())
@@ -114,6 +116,11 @@ model Run {
   tokensUsed   Int         @default(0)
   /// While WAITING: { context, nodeId, request } so the run can resume after an approval decision.
   checkpoint   Json?
+  /// Side-effect blocks were simulated, not sent. Left out of run metrics.
+  dryRun       Boolean     @default(false)
+  /// Set on a replay: the run it was replayed from, and the block it re-ran from.
+  replayOfId       String?
+  replayFromNodeId String?
   events       RunEvent[]
   startedAt    DateTime    @default(now())
   finishedAt   DateTime?
@@ -134,6 +141,8 @@ model RunEvent {
   tokens    Int       @default(0) // LLM tokens this block used in the run
   startedAt DateTime?
   endedAt   DateTime?
+  /// Optional extras: { taint, wouldSend, input } (taint tracking, dry run, replay).
+  meta      Json?
 
   @@unique([runId, nodeId])
 }

@@ -1,3 +1,4 @@
+import { TAINT_POLICIES } from '../engine/taint.ts';
 import { Router } from 'express';
 import { prisma } from '../db.ts';
 import cronParser from 'cron-parser';
@@ -71,6 +72,12 @@ pipelinesRouter.put('/:id', async (req, res) => {
     else if (!Number.isInteger(v) || v < 100 || v > 10_000_000) throw new HttpError(400, 'maxTokensPerRun must be a whole number from 100 to 10,000,000');
     else data.maxTokensPerRun = v;
   }
+  if (req.body?.taintPolicy !== undefined) {
+    const v = req.body.taintPolicy;
+    if (v === null || v === '') data.taintPolicy = null;
+    else if (!TAINT_POLICIES.includes(v)) throw new HttpError(400, 'taintPolicy must be allow, approve or block');
+    else data.taintPolicy = v;
+  }
   if (req.body?.errorPipelineId !== undefined) {
     const target = req.body.errorPipelineId;
     if (target === null || target === '') data.errorPipelineId = null;
@@ -90,7 +97,7 @@ pipelinesRouter.put('/:id', async (req, res) => {
 pipelinesRouter.get('/:id/cost', async (req, res) => {
   const p = await accessPipeline(req.params.id, req.userId, 'view');
   const runs = await prisma.run.findMany({
-    where: { pipelineId: p.id, status: 'SUCCESS' },
+    where: { pipelineId: p.id, status: 'SUCCESS', dryRun: false },
     orderBy: { startedAt: 'desc' },
     take: 20,
     select: { tokensUsed: true, events: { select: { nodeId: true, tokens: true } } },

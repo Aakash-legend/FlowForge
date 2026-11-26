@@ -38,6 +38,11 @@ export function BaseNode({ id, type, data, selected }: NodeProps<PipelineNode>) 
             {data.tokens >= 1000 ? `${(data.tokens / 1000).toFixed(1)}k` : data.tokens} tok
           </span>
         ) : null}
+        {data.meta?.taint && (
+          <span className="rounded bg-st-waiting/15 px-1 text-[10.5px] font-medium text-st-waiting" title={`Untrusted data from ${data.meta.taint.from.join(', ')}${data.meta.taint.held ? `. ${data.meta.taint.held}` : ''}`}>
+            untrusted
+          </span>
+        )}
         {data.status !== 'idle' && (
           <span className="text-[11px] font-medium text-muted" data-testid={`status-${id}`}>
             {STATUS_LABEL[data.status]}
