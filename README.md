@@ -2,6 +2,8 @@
 
 A visual builder for AI pipelines. Drag blocks (LLM, HTTP, Transform, Conditional, Delay, Gmail, Slack, Google Sheets, KB Query) onto a canvas, connect them, and run the graph on demand, on a cron schedule, from a webhook, or as a synchronous REST endpoint.
 
+![Flowforge builder: a support-triage pipeline with LLM, Conditional and Slack blocks](docs/screenshot.png)
+
 Built from `Prompt.md` (all five phases).
 
 ```
